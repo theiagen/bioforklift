@@ -507,7 +507,7 @@ def launch_job(
     submission_url = f"{submission_prefix}{submission['submissionId']}"
     logger.info(f"Submission URL: {submission_url}")
     logger.debug(status)
-    return submission_url
+    return submission_url, submission["submissionId"]
 
 
 def filter_mngr(df: pd.DataFrame, job_data: dict, terra: Terra) -> list:
@@ -565,6 +565,7 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
 
     # Capture log for checklist output
     wf_submissions_log = defaultdict(list)
+    submission_ids = []
     # Submit workflows for each job in the job dictionary
     first = True
     for wf_name, entity_dict in job_dicts.items():
@@ -585,7 +586,9 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
                 prepare_entity_set(terra, clean_table_name, job_data, clean_entity_name)
             
             # launch the job
-            submission_url = launch_job(clean_entity_name, job_data, terra, config)
+            submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
             wf_submissions_log[wf_name].append((entity_name, submission_url,))
+            submission_ids.append((submission_id, config.project, config.workspace,))
 
     generate_markdown_log(wf_submissions_log)
+    return submission_ids
