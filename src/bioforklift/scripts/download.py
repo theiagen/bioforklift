@@ -21,8 +21,16 @@ def download_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     d_parser.add_argument(
         "table",
         type=str,
+        nargs="*",
+        help="Terra entity table name(s) (space-delimited); required unless --submission_id is used",
+    )
+    d_parser.add_argument(
+        "-id",
+        "--submission_id",
+        type=str,
         nargs="+",
-        help="Terra entity table name(s) (space-delimited)",
+        default=[],
+        help="Submission ID(s) to compile workflow outputs from, instead of downloading a table (space-delimited)",
     )
     d_parser.add_argument(
         "-c",
@@ -99,6 +107,14 @@ def download_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help="Path to save downloaded data; DEFAULT: current directory",
     )
     return parser
+
+
+def arg_handling(args: argparse.Namespace) -> None:
+    """Handle argument validation for download"""
+    if args.table and args.submission_id:
+        raise ValueError("Table name(s) and --submission_id are mutually exclusive")
+    elif not args.table and not args.submission_id:
+        raise ValueError("Table name(s) or --submission_id are required")
 
 
 def glob_entities(terra_entities: list, table: str) -> list:
@@ -265,6 +281,7 @@ def file_download_mngr(
 
 def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
     """Download data from Terra workspace"""
+    arg_handling(args)
     config.update(vars(args))
 
     # Initialize Terra client
@@ -287,14 +304,19 @@ def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
     else:
         output_dir = Path.cwd()
 
-    terra_entities = terra.entities.list_entity_types(include_attributes=False)
-    # unpack the matches via glob-like pattern matching
-    tables = []
-    for table in args.table:
-        tables.extend(glob_entities(terra_entities, table))
+    if args.submission_id:
+        tables = args.submission_id
+        get_table = terra.submissions.get_submission_outputs
+    else:
+        terra_entities = terra.entities.list_entity_types(include_attributes=False)
+        # unpack the matches via glob-like pattern matching
+        tables = []
+        for table in args.table:
+            tables.extend(glob_entities(terra_entities, table))
+        get_table = terra.entities.download_table
 
     for table in tables:
-        df = terra.entities.download_table(table)
+        df = get_table(table)
         # assume the first column is sample column
         sample_col = df.columns[0]
         # Extract specified columns and samples if provided
@@ -316,10 +338,10 @@ def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
         # Save the downloaded table to defined output path or current directory
         output_path = output_dir / f"{table}.tsv"
         filtered_df.to_csv(output_path, index=False, sep="\t")
-        logger.info(f"Downloaded table '{table}' to {output_path}")
+        logger.info(f"Downloaded '{table}' to {output_path}")
         # download files
         if args.files:
-            logger.info(f"Initiating file downloads for table '{table}'")
+            logger.info(f"Initiating file downloads for '{table}'")
             # output files to a subdirectory named after the table within the main output directory
             file_dir = output_dir / table
             file_dir.mkdir(parents=True, exist_ok=True)
