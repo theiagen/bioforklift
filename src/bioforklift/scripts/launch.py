@@ -535,11 +535,30 @@ def generate_markdown_log(wf_submissions_log: dict) -> None:
         # if there are greater than 1 submission, nest it
         if len(submissions) > 1:
             output_str += f"- [ ] {wf_name}\n"
-            for entity, url in submissions:
+            for entity, url, submission_id, in submissions:
                 output_str += f"  - [ ] [{entity}]({url})\n"
         else:
             output_str += f"- [ ] [{wf_name}]({submissions[0][1]})\n"
     print(f"Markdown checklist:\n\n{output_str}\n")
+
+
+def generate_submission_log(wf_submissions_log: dict, workspace: str, project: str) -> None:
+    """Generate a submission log file with workflow names, entity names, submission URLs, and submission IDs"""
+    submission_log = []
+    for wf_name, submissions in wf_submissions_log.items():
+        for entity, url, submission_id in submissions:
+            submission_log.append(
+                {
+                    "workflow_name": wf_name,
+                    "entity_name": entity,
+                    "submission_id": submission_id,
+                }
+            )
+    submission_log_df = pd.DataFrame(submission_log)
+    submission_log_df.to_csv(
+        f"{workspace}_submission_log.tsv", index=False, sep="\t"
+    )
+    logger.info(f"Submission log saved to {workspace}_submission_log.tsv")
 
 
 def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
@@ -565,7 +584,6 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
 
     # Capture log for checklist output
     wf_submissions_log = defaultdict(list)
-    submission_ids = []
     # Submit workflows for each job in the job dictionary
     first = True
     for wf_name, entity_dict in job_dicts.items():
@@ -587,8 +605,7 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
             
             # launch the job
             submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
-            wf_submissions_log[wf_name].append((entity_name, submission_url,))
-            submission_ids.append((submission_id, config.project, config.workspace,))
+            wf_submissions_log[wf_name].append((entity_name, submission_url, submission_id,))
 
     generate_markdown_log(wf_submissions_log)
-    return submission_ids
+    generate_submission_log(wf_submissions_log, config.workspace, config.project)
