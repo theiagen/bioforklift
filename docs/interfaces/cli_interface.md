@@ -43,6 +43,13 @@ bioforklift download <TABLE_NAME> \
   -f
 ```
 
+e.g. Compile the outputs of a specific submission, instead of the current contents of a table:
+```bash
+bioforklift download -id <SUBMISSION_ID>
+```
+
+This writes `<SUBMISSION_ID>.tsv` with one row per sample. The first column is the sample ID, named `entity:<TABLE_NAME>_id`, and the remaining columns are the workflow's output names. Samples whose workflow did not succeed are kept as rows without outputs. The filtering, column, and file options above also apply.
+
 e.g. Upload a table from Terra with `bioforklift` pre-configured:
 ```bash
 bioforklift upload \
