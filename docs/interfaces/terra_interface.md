@@ -509,6 +509,45 @@ for submission in workflows:
         print(workflow.entity_name, workflow.workflow_id, workflow.submission_date, workflow.status)
 ```
 
+#### `get_workflow_outputs`
+
+Gets the outputs of a single workflow within a submission. Output names do not include the WDL workflow name.
+
+```python
+get_workflow_outputs(
+    submission_id: str,
+    workflow_id: str,
+    use_destination: bool = False,
+    timeout: Optional[tuple] = (30, 120),
+    max_retries: int = 3
+) -> Dict[str, Any]
+```
+
+**Returns:**
+
+- Dictionary mapping output names to their values
+
+#### `get_submission_outputs`
+
+Compiles the outputs of all workflows in a submission into a table. Workflows that did not succeed are kept as rows without outputs. If the outputs of a succeeded workflow cannot be retrieved, an error is raised.
+
+```python
+get_submission_outputs(
+    submission_id: str,
+    use_destination: bool = False
+) -> pd.DataFrame
+```
+
+**Returns:**
+
+- DataFrame with one row per entity and one column per output. The first column is the entity ID, named `entity:<TABLE_NAME>_id`.
+
+_**Examples**_
+
+```python
+outputs_df = terra.submissions.get_submission_outputs(submission_id)
+```
+
 #### `get_workflows_by_entity`
 
 Gets workflow metadata for specific entities (samples).

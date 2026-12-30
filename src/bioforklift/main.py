@@ -76,7 +76,9 @@ def run():
 
     # Execute the appropriate subcommand
     if args.command in {"launch", "l"}:
-        launch(args, config)
+        # failures are already logged, so only indicate them in the exit status
+        if launch(args, config):
+            sys.exit(1)
     elif args.command in {"configure", "c"}:
         configure(args, config)
     elif args.command in {"download", "d"}:

@@ -4,7 +4,11 @@ import argparse
 import pandas as pd
 from datetime import datetime
 from collections import defaultdict
-from bioforklift.terra.exceptions import TerraServerError, TerraNotFoundError
+from bioforklift.terra.exceptions import (
+    TerraError,
+    TerraServerError,
+    TerraNotFoundError,
+)
 from bioforklift.scripts.configure import CLIConfig
 from bioforklift.scripts.download import extract_samples, filter_df
 from bioforklift.terra import Terra, WorkflowConfig, MethodConfig
@@ -501,13 +505,16 @@ def launch_job(
     )
     submission = terra.submissions.submit_workflow(workflow_config)
     logger.info(submission)
-    status = terra.submissions.get_submission_status(submission["submissionId"])
+    # the workflow is already submitted, so a failed status check must not lose its ID
+    try:
+        logger.debug(terra.submissions.get_submission_status(submission["submissionId"]))
+    except TerraError as error:
+        logger.warning(f"Could not check submission status: {error}")
     # this is perhaps a suboptimal way of doing this due to hard-coding the Terra link
     submission_prefix = f"https://app.terra.bio/#workspaces/{config.project}/{config.workspace}/submission_history/"
     submission_url = f"{submission_prefix}{submission['submissionId']}"
     logger.info(f"Submission URL: {submission_url}")
-    logger.debug(status)
-    return submission_url
+    return submission_url, submission["submissionId"]
 
 
 def filter_mngr(df: pd.DataFrame, job_data: dict, terra: Terra) -> list:
@@ -535,15 +542,40 @@ def generate_markdown_log(wf_submissions_log: dict) -> None:
         # if there are greater than 1 submission, nest it
         if len(submissions) > 1:
             output_str += f"- [ ] {wf_name}\n"
-            for entity, url in submissions:
+            for entity, url, submission_id, in submissions:
                 output_str += f"  - [ ] [{entity}]({url})\n"
         else:
             output_str += f"- [ ] [{wf_name}]({submissions[0][1]})\n"
     print(f"Markdown checklist:\n\n{output_str}\n")
 
 
-def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
-    """Prepare and manage launch execution of workflows in Terra"""
+def generate_submission_log(
+    wf_submissions_log: dict, workspace: str, project: str, log_path: str
+) -> None:
+    """Generate a submission log file with workflow names, entity names, submission IDs, and the workspace/project launched in"""
+    submission_log = []
+    for wf_name, submissions in wf_submissions_log.items():
+        for entity, url, submission_id in submissions:
+            submission_log.append(
+                {
+                    "workflow_name": wf_name,
+                    "entity_name": entity,
+                    "submission_id": submission_id,
+                    "workspace": workspace,
+                    "project": project,
+                }
+            )
+    submission_log_df = pd.DataFrame(submission_log)
+    submission_log_df.to_csv(log_path, index=False, sep="\t")
+    logger.debug(f"Submission log updated at {log_path}")
+
+
+def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> list:
+    """Prepare and manage launch execution of workflows in Terra
+
+    Returns:
+        Descriptions of the launches that failed, which is empty if all succeeded
+    """
 
     # Validate and handle arguments
     arg_handling(args)
@@ -565,6 +597,10 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
 
     # Capture log for checklist output
     wf_submissions_log = defaultdict(list)
+    # timestamp the submission log so that it is not overwritten by later launches
+    launch_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path = f"{config.workspace}_{launch_time}_submission_log.tsv"
+    failed = []
     # Submit workflows for each job in the job dictionary
     first = True
     for wf_name, entity_dict in job_dicts.items():
@@ -574,18 +610,40 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
             first = False
             logger.info(f"Launching workflow: {wf_name}")
 
-            # determine if table name exists and do we need to reuse this
-            clean_table_name = job_data["table"].removesuffix("_set")
-            clean_entity_name, entity_exists = prepare_entity_name(
-                terra, entity_name, clean_table_name, job_data.get("reuse_set", False)
+            # report failed launches without preventing the remaining launches
+            try:
+                # determine if table name exists and do we need to reuse this
+                clean_table_name = job_data["table"].removesuffix("_set")
+                clean_entity_name, entity_exists = prepare_entity_name(
+                    terra, entity_name, clean_table_name, job_data.get("reuse_set", False)
+                )
+
+                # create the set if it does not exist
+                if not entity_exists:
+                    prepare_entity_set(terra, clean_table_name, job_data, clean_entity_name)
+
+                # launch the job
+                submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
+            except Exception as error:
+                label = f"{wf_name} ({entity_name or job_data['table']})"
+                message = f"{type(error).__name__}: {error}"
+                # only include the traceback if the error is not anticipated
+                expected = isinstance(error, (TerraError, KeyError, ValueError))
+                logger.error(f"Failed to launch {label}: {message}", exc_info=not expected)
+                failed.append(f"{label}: {message}")
+                continue
+
+            wf_submissions_log[wf_name].append((clean_entity_name, submission_url, submission_id,))
+            # update after each submission so that IDs are retained if a later launch fails
+            generate_submission_log(
+                wf_submissions_log, config.workspace, config.project, log_path
             )
 
-            # create the set if it does not exist
-            if not entity_exists:
-                prepare_entity_set(terra, clean_table_name, job_data, clean_entity_name)
-            
-            # launch the job
-            submission_url = launch_job(clean_entity_name, job_data, terra, config)
-            wf_submissions_log[wf_name].append((entity_name, submission_url,))
-
-    generate_markdown_log(wf_submissions_log)
+    if wf_submissions_log:
+        generate_markdown_log(wf_submissions_log)
+        logger.info(f"Submission log saved to {log_path}")
+    if failed:
+        n_jobs = sum(len(entity_dict) for entity_dict in job_dicts.values())
+        failed_str = "\n\t".join(failed)
+        logger.error(f"{len(failed)} of {n_jobs} launches failed:\n\t{failed_str}")
+    return failed
