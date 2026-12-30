@@ -133,7 +133,11 @@ bioforklift launch -j <JOB_JSON>
 
 #### Submission log
 
-Launching writes `<WORKSPACE>_<YYYYMMDD_HHMMSS>_submission_log.tsv`, named by the launch time, to the current directory with one row per submission and the columns `workflow_name`, `entity_name`, `submission_id`, `workspace`, and `project`. The log is updated after each submission, so it is retained if a later launch fails. This log can be supplied to `bioforklift download -sl` to compile the outputs once the workflows finish.
+Launching writes `<WORKSPACE>_<YYYYMMDD_HHMMSS>_submission_log.tsv`, named by the launch time, to the current directory with one row per submission and the columns `workflow_name`, `entity_name`, `submission_id`, `workspace`, and `project`. The log is updated after each submission. This log can be supplied to `bioforklift download -sl` to compile the outputs once the workflows finish.
+
+#### Failed launches
+
+A failed launch, e.g. due to invalid inputs, does not prevent the remaining workflows from launching. Failures are logged as errors to the terminal and `bioforklift.log`, summarized once all launches have been attempted, and excluded from the submission log. `bioforklift launch` exits with status 1 if any launch failed.
 
 #### Filtering samples/columns
 

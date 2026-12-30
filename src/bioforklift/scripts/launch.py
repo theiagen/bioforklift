@@ -570,8 +570,12 @@ def generate_submission_log(
     logger.debug(f"Submission log updated at {log_path}")
 
 
-def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
-    """Prepare and manage launch execution of workflows in Terra"""
+def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> list:
+    """Prepare and manage launch execution of workflows in Terra
+
+    Returns:
+        Descriptions of the launches that failed, which is empty if all succeeded
+    """
 
     # Validate and handle arguments
     arg_handling(args)
@@ -596,6 +600,7 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
     # timestamp the submission log so that it is not overwritten by later launches
     launch_time = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = f"{config.workspace}_{launch_time}_submission_log.tsv"
+    failed = []
     # Submit workflows for each job in the job dictionary
     first = True
     for wf_name, entity_dict in job_dicts.items():
@@ -605,23 +610,40 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
             first = False
             logger.info(f"Launching workflow: {wf_name}")
 
-            # determine if table name exists and do we need to reuse this
-            clean_table_name = job_data["table"].removesuffix("_set")
-            clean_entity_name, entity_exists = prepare_entity_name(
-                terra, entity_name, clean_table_name, job_data.get("reuse_set", False)
-            )
+            # report failed launches without preventing the remaining launches
+            try:
+                # determine if table name exists and do we need to reuse this
+                clean_table_name = job_data["table"].removesuffix("_set")
+                clean_entity_name, entity_exists = prepare_entity_name(
+                    terra, entity_name, clean_table_name, job_data.get("reuse_set", False)
+                )
 
-            # create the set if it does not exist
-            if not entity_exists:
-                prepare_entity_set(terra, clean_table_name, job_data, clean_entity_name)
-            
-            # launch the job
-            submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
+                # create the set if it does not exist
+                if not entity_exists:
+                    prepare_entity_set(terra, clean_table_name, job_data, clean_entity_name)
+
+                # launch the job
+                submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
+            except Exception as error:
+                label = f"{wf_name} ({entity_name or job_data['table']})"
+                message = f"{type(error).__name__}: {error}"
+                # only include the traceback if the error is not anticipated
+                expected = isinstance(error, (TerraError, KeyError, ValueError))
+                logger.error(f"Failed to launch {label}: {message}", exc_info=not expected)
+                failed.append(f"{label}: {message}")
+                continue
+
             wf_submissions_log[wf_name].append((clean_entity_name, submission_url, submission_id,))
             # update after each submission so that IDs are retained if a later launch fails
             generate_submission_log(
                 wf_submissions_log, config.workspace, config.project, log_path
             )
 
-    generate_markdown_log(wf_submissions_log)
-    logger.info(f"Submission log saved to {log_path}")
+    if wf_submissions_log:
+        generate_markdown_log(wf_submissions_log)
+        logger.info(f"Submission log saved to {log_path}")
+    if failed:
+        n_jobs = sum(len(entity_dict) for entity_dict in job_dicts.values())
+        failed_str = "\n\t".join(failed)
+        logger.error(f"{len(failed)} of {n_jobs} launches failed:\n\t{failed_str}")
+    return failed

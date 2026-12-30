@@ -3,6 +3,7 @@ import json
 import pandas as pd
 import pytest
 from unittest.mock import Mock, patch
+from bioforklift.main import run
 from bioforklift.scripts.configure import CLIConfig
 from bioforklift.scripts.launch import launch, launch_args, launch_job
 from bioforklift.terra import TerraServerError
@@ -38,7 +39,7 @@ def run_launch(tmp_path, monkeypatch, config):
             f"{MODULE}.check_entity_exists",
             side_effect=lambda terra, name, table: name == "existing",
         ), patch(f"{MODULE}.launch_job", side_effect=submissions):
-            launch(args, config)
+            return launch(args, config)
 
     return _run
 
@@ -61,10 +62,34 @@ def test_log_records_created_sets(run_launch, tmp_path, capsys):
     assert f"[{renamed}](url2)" in capsys.readouterr().out
 
 
-def test_log_is_retained_if_a_later_launch_fails(run_launch, tmp_path):
-    with pytest.raises(TerraServerError):
-        run_launch([("url1", "sub1"), ("url2", "sub2"), TerraServerError("down")])
-    assert read_log(tmp_path)["submission_id"].tolist() == ["sub1", "sub2"]
+def test_failed_launch_does_not_block_others(run_launch, tmp_path, caplog):
+    failed = run_launch([("url1", "sub1"), KeyError("Invalid I/O"), ("url3", "sub3")])
+
+    assert failed == ["wf2 (existing): KeyError: 'Invalid I/O'"]
+    assert read_log(tmp_path)["submission_id"].tolist() == ["sub1", "sub3"]
+    errors = [rec.getMessage() for rec in caplog.records if rec.levelname == "ERROR"]
+    assert errors == [
+        "Failed to launch wf2 (existing): KeyError: 'Invalid I/O'",
+        "1 of 3 launches failed:\n\twf2 (existing): KeyError: 'Invalid I/O'",
+    ]
+
+
+def test_all_launches_fail(run_launch, tmp_path, capsys):
+    assert len(run_launch([TerraServerError("down")] * 3)) == 3
+    assert not list(tmp_path.glob("*_submission_log.tsv"))
+    assert "Markdown checklist" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failed,exits", [([], False), (["wf (set): down"], True)])
+def test_exit_status(monkeypatch, failed, exits):
+    monkeypatch.setattr("sys.argv", ["bioforklift", "launch", "-j", "jobs.json"])
+    with patch("bioforklift.main.launch", return_value=failed):
+        if exits:
+            with pytest.raises(SystemExit) as error:
+                run()
+            assert error.value.code == 1
+        else:
+            run()
 
 
 def test_failed_status_check_does_not_lose_submission(config):
