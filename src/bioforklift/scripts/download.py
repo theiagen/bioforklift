@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import fnmatch
 import argparse
@@ -7,7 +8,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from google.cloud import storage
 from google.cloud.storage import transfer_manager
-from bioforklift.terra import Terra
+from bioforklift.terra import Terra, TerraNotFoundError
 from bioforklift.scripts.configure import CLIConfig
 from bioforklift.forklift_logging import setup_logger
 
@@ -22,7 +23,7 @@ def download_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         "table",
         type=str,
         nargs="*",
-        help="Terra entity table name(s) (space-delimited); required unless --submission_id is used",
+        help="Terra entity table name(s) (space-delimited); required unless --submission_id or --submission_log is used",
     )
     d_parser.add_argument(
         "-id",
@@ -31,6 +32,14 @@ def download_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         nargs="+",
         default=[],
         help="Submission ID(s) to compile workflow outputs from, instead of downloading a table (space-delimited)",
+    )
+    d_parser.add_argument(
+        "-sl",
+        "--submission_log",
+        type=str,
+        nargs="+",
+        default=[],
+        help="Submission log TSV(s) from bioforklift launch to compile workflow outputs from, instead of downloading a table (space-delimited)",
     )
     d_parser.add_argument(
         "-c",
@@ -111,10 +120,58 @@ def download_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 def arg_handling(args: argparse.Namespace) -> None:
     """Handle argument validation for download"""
-    if args.table and args.submission_id:
-        raise ValueError("Table name(s) and --submission_id are mutually exclusive")
-    elif not args.table and not args.submission_id:
-        raise ValueError("Table name(s) or --submission_id are required")
+    inputs = [args.table, args.submission_id, args.submission_log]
+    n_inputs = sum(bool(input_) for input_ in inputs)
+    if n_inputs > 1:
+        raise ValueError(
+            "Table name(s), --submission_id, and --submission_log are mutually exclusive"
+        )
+    elif not n_inputs:
+        raise ValueError(
+            "Table name(s), --submission_id, or --submission_log are required"
+        )
+
+
+def _path_name(name: str) -> str:
+    """Convert a workflow or entity name to a safe file name"""
+    return re.sub(r"[^\w.-]+", "_", name.strip()).strip(".")
+
+
+def parse_submission_logs(log_paths: list) -> dict:
+    """Extract unique submissions, in order, from bioforklift launch submission log(s)
+
+    Returns:
+        {submission_id: {"workspace": str, "project": str, "output": str}}, where output is
+        <LOG_NAME>/<WORKFLOW>/<ENTITY>_<SHORT_ID>. Workspace and project are None if absent
+    """
+    submissions = {}
+    for log_path in log_paths:
+        log_df = pd.read_csv(log_path, sep="\t", dtype=str, keep_default_na=False)
+        if "submission_id" not in log_df.columns:
+            raise ValueError(f"No 'submission_id' column found in '{log_path}'")
+        log_df["submission_id"] = log_df["submission_id"].str.strip()
+        log_df = log_df[log_df["submission_id"] != ""]
+        if log_df.empty:
+            raise ValueError(f"No submission IDs found in '{log_path}'")
+        logger.info(f"Parsed {len(log_df)} submission(s) from '{log_path}'")
+
+        log_name = Path(log_path).stem.removesuffix("_submission_log")
+        for row in log_df.to_dict("records"):
+            submission_id = row["submission_id"]
+            # the start of the ID keeps names unique and traceable to Terra
+            file_name = "_".join(
+                filter(None, [_path_name(row.get("entity_name", "")), submission_id[:8]])
+            )
+            workflow = _path_name(row.get("workflow_name", ""))
+            submissions.setdefault(
+                submission_id,
+                {
+                    "workspace": row.get("workspace") or None,
+                    "project": row.get("project") or None,
+                    "output": "/".join(filter(None, [log_name, workflow, file_name])),
+                },
+            )
+    return submissions
 
 
 def glob_entities(terra_entities: list, table: str) -> list:
@@ -310,31 +367,53 @@ def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
     """Download data from Terra workspace"""
     arg_handling(args)
     config.update(vars(args))
+    # parse before contacting Terra so that malformed logs fail early
+    if args.submission_log:
+        submissions = parse_submission_logs(args.submission_log)
+    else:
+        submissions = {
+            id_: {"workspace": None, "project": None, "output": id_}
+            for id_ in args.submission_id
+        }
 
-    # Initialize Terra client
-    terra = Terra(
-        source_workspace=config.workspace,
-        source_project=config.project,
-        destination_workspace=config.workspace,
-        destination_project=config.project,
-    )
+    # Initialize a Terra client per workspace because submission logs can span workspaces
+    clients = {}
+
+    def get_client(workspace: str = None, project: str = None) -> Terra:
+        # command-line arguments take precedence over the log, then the configuration
+        workspace = args.workspace or workspace or config.workspace
+        project = args.project or project or config.project
+        if (workspace, project) not in clients:
+            clients[(workspace, project)] = Terra(
+                source_workspace=workspace,
+                source_project=project,
+                destination_workspace=workspace,
+                destination_project=project,
+            )
+        return clients[(workspace, project)]
 
     # Create output directory if it doesn't exist
     if args.output_path:
         output_dir = Path(args.output_path)
         output_dir.mkdir(parents=True, exist_ok=True)
-    # organize neatly for file downloads
-    elif args.files:
+    # organize neatly for file downloads; submission logs have their own directories
+    elif args.files and not args.submission_log:
         cur_date = pd.Timestamp.now().strftime("%Y%m%d")
         output_dir = Path.cwd() / f"bioforklift_{cur_date}"
         output_dir.mkdir(parents=True, exist_ok=True)
     else:
         output_dir = Path.cwd()
 
-    if args.submission_id:
-        tables = args.submission_id
-        get_table = terra.submissions.get_submission_outputs
+    if submissions:
+        tables = list(submissions)
+
+        def get_table(submission_id: str) -> pd.DataFrame:
+            submission = submissions[submission_id]
+            terra = get_client(submission["workspace"], submission["project"])
+            return terra.submissions.get_submission_outputs(submission_id)
+
     else:
+        terra = get_client()
         terra_entities = terra.entities.list_entity_types(include_attributes=False)
         # unpack the matches via glob-like pattern matching
         tables = []
@@ -342,13 +421,22 @@ def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
             tables.extend(glob_entities(terra_entities, table))
         get_table = terra.entities.download_table
 
+    failed = []
     for table in tables:
-        df = get_table(table)
-        # assume the first column is sample column
-        sample_col = df.columns[0]
-        # Extract specified columns and samples if provided
-        if args.samples:
-            df = extract_samples(df, samples=args.samples, sample_col=sample_col)
+        try:
+            df = get_table(table)
+            # assume the first column is sample column
+            sample_col = df.columns[0]
+            # Extract specified columns and samples if provided
+            if args.samples:
+                df = extract_samples(df, samples=args.samples, sample_col=sample_col)
+        except (ValueError, TerraNotFoundError) as error:
+            # one unusable submission, e.g. all workflows failed, should not block the others
+            if len(submissions) < 2:
+                raise
+            logger.error(f"Skipping submission '{table}': {error}")
+            failed.append(table)
+            continue
         filtered_df = filter_df(
             df,
             filters=args.filter,
@@ -363,13 +451,20 @@ def download(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
                 filtered_df, columns=args.column, sample_col=sample_col
             )
         # Save the downloaded table to defined output path or current directory
-        output_path = output_dir / f"{table}.tsv"
+        output_name = submissions[table]["output"] if submissions else table
+        output_path = output_dir / f"{output_name}.tsv"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         filtered_df.to_csv(output_path, index=False, sep="\t")
         logger.info(f"Downloaded '{table}' to {output_path}")
         # download files
         if args.files:
             logger.info(f"Initiating file downloads for '{table}'")
-            # output files to a subdirectory named after the table within the main output directory
-            file_dir = output_dir / table
+            # output files to a subdirectory named after the table's TSV
+            file_dir = output_dir / output_name
             file_dir.mkdir(parents=True, exist_ok=True)
             file_download_mngr(filtered_df, file_dir, max_workers=args.max_workers)
+
+    if failed:
+        raise ValueError(
+            f"{len(failed)} of {len(tables)} submissions could not be downloaded: {', '.join(failed)}"
+        )

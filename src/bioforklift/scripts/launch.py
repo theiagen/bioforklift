@@ -4,7 +4,11 @@ import argparse
 import pandas as pd
 from datetime import datetime
 from collections import defaultdict
-from bioforklift.terra.exceptions import TerraServerError, TerraNotFoundError
+from bioforklift.terra.exceptions import (
+    TerraError,
+    TerraServerError,
+    TerraNotFoundError,
+)
 from bioforklift.scripts.configure import CLIConfig
 from bioforklift.scripts.download import extract_samples, filter_df
 from bioforklift.terra import Terra, WorkflowConfig, MethodConfig
@@ -501,12 +505,15 @@ def launch_job(
     )
     submission = terra.submissions.submit_workflow(workflow_config)
     logger.info(submission)
-    status = terra.submissions.get_submission_status(submission["submissionId"])
+    # the workflow is already submitted, so a failed status check must not lose its ID
+    try:
+        logger.debug(terra.submissions.get_submission_status(submission["submissionId"]))
+    except TerraError as error:
+        logger.warning(f"Could not check submission status: {error}")
     # this is perhaps a suboptimal way of doing this due to hard-coding the Terra link
     submission_prefix = f"https://app.terra.bio/#workspaces/{config.project}/{config.workspace}/submission_history/"
     submission_url = f"{submission_prefix}{submission['submissionId']}"
     logger.info(f"Submission URL: {submission_url}")
-    logger.debug(status)
     return submission_url, submission["submissionId"]
 
 
@@ -542,8 +549,10 @@ def generate_markdown_log(wf_submissions_log: dict) -> None:
     print(f"Markdown checklist:\n\n{output_str}\n")
 
 
-def generate_submission_log(wf_submissions_log: dict, workspace: str, project: str) -> None:
-    """Generate a submission log file with workflow names, entity names, submission URLs, and submission IDs"""
+def generate_submission_log(
+    wf_submissions_log: dict, workspace: str, project: str, log_path: str
+) -> None:
+    """Generate a submission log file with workflow names, entity names, submission IDs, and the workspace/project launched in"""
     submission_log = []
     for wf_name, submissions in wf_submissions_log.items():
         for entity, url, submission_id in submissions:
@@ -552,13 +561,13 @@ def generate_submission_log(wf_submissions_log: dict, workspace: str, project: s
                     "workflow_name": wf_name,
                     "entity_name": entity,
                     "submission_id": submission_id,
+                    "workspace": workspace,
+                    "project": project,
                 }
             )
     submission_log_df = pd.DataFrame(submission_log)
-    submission_log_df.to_csv(
-        f"{workspace}_submission_log.tsv", index=False, sep="\t"
-    )
-    logger.info(f"Submission log saved to {workspace}_submission_log.tsv")
+    submission_log_df.to_csv(log_path, index=False, sep="\t")
+    logger.debug(f"Submission log updated at {log_path}")
 
 
 def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
@@ -584,6 +593,9 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
 
     # Capture log for checklist output
     wf_submissions_log = defaultdict(list)
+    # timestamp the submission log so that it is not overwritten by later launches
+    launch_time = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path = f"{config.workspace}_{launch_time}_submission_log.tsv"
     # Submit workflows for each job in the job dictionary
     first = True
     for wf_name, entity_dict in job_dicts.items():
@@ -605,7 +617,11 @@ def launch(args: argparse.Namespace, config: CLIConfig = CLIConfig()) -> None:
             
             # launch the job
             submission_url, submission_id = launch_job(clean_entity_name, job_data, terra, config)
-            wf_submissions_log[wf_name].append((entity_name, submission_url, submission_id,))
+            wf_submissions_log[wf_name].append((clean_entity_name, submission_url, submission_id,))
+            # update after each submission so that IDs are retained if a later launch fails
+            generate_submission_log(
+                wf_submissions_log, config.workspace, config.project, log_path
+            )
 
     generate_markdown_log(wf_submissions_log)
-    generate_submission_log(wf_submissions_log, config.workspace, config.project)
+    logger.info(f"Submission log saved to {log_path}")

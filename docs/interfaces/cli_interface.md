@@ -50,6 +50,27 @@ bioforklift download -id <SUBMISSION_ID>
 
 This writes `<SUBMISSION_ID>.tsv` with one row per sample. The first column is the sample ID, named `entity:<TABLE_NAME>_id`, and the remaining columns are the workflow's output names. Samples whose workflow did not succeed are kept as rows without outputs. The filtering, column, and file options above also apply.
 
+e.g. Compile the outputs of every submission in a log written by `bioforklift launch`:
+```bash
+bioforklift download -sl <WORKSPACE>_<YYYYMMDD_HHMMSS>_submission_log.tsv
+```
+
+This writes one TSV per submission to a directory named after the log, separated by workflow. TSVs are named by the launched entity (set) and the first 8 characters of the submission ID:
+
+```
+<WORKSPACE>_<YYYYMMDD_HHMMSS>/
+├── <WORKFLOW_NAME_1>/
+│   ├── <ENTITY_NAME>_<SHORT_ID>.tsv
+│   └── <ENTITY_NAME>_<SHORT_ID>/   # files, only with -F
+│       └── <COLUMN>/
+└── <WORKFLOW_NAME_n>/
+    └── ...
+```
+
+The directory is created in the current directory, or within `-o` if provided. Downloading the same log again updates the same directory, e.g. once remaining workflows have finished.
+
+Submissions are retrieved from the `workspace` and `project` recorded in the log, unless overridden by `-ws`/`-p`; the configuration is used for logs without these columns. When multiple submissions are requested, those that cannot be compiled, e.g. because no workflows have succeeded, are skipped and reported in an error after the others are downloaded.
+
 When downloading files (`-F`), file names shared by multiple samples in a column are prepended with the sample name, e.g. `<SAMPLE>_quality_summary.tsv`.
 
 e.g. Upload a table from Terra with `bioforklift` pre-configured:
@@ -109,6 +130,10 @@ e.g. Launch a job from a JSON with `bioforklift` pre-configured:
 ```bash
 bioforklift launch -j <JOB_JSON>
 ```
+
+#### Submission log
+
+Launching writes `<WORKSPACE>_<YYYYMMDD_HHMMSS>_submission_log.tsv`, named by the launch time, to the current directory with one row per submission and the columns `workflow_name`, `entity_name`, `submission_id`, `workspace`, and `project`. The log is updated after each submission, so it is retained if a later launch fails. This log can be supplied to `bioforklift download -sl` to compile the outputs once the workflows finish.
 
 #### Filtering samples/columns
 
