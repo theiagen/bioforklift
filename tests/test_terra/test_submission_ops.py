@@ -134,7 +134,6 @@ def _workflow(name, status="Succeeded"):
 
 
 class TestSubmissionOutputs:
-    # TODO: replace the mocked outputs responses with a captured response once Terra is restored
     @pytest.fixture
     def mock_submission(self, mock_terra_client):
         """Mock the submission and per-workflow outputs endpoints"""
@@ -185,7 +184,7 @@ class TestSubmissionOutputs:
                     "w": {
                         "outputs": {
                             "w.plain": ["a", "b"],
-                            "w.typed": {"itemsType": "AttributeValue", "items": [1]},
+                            "w.by_seq": {"MH166897.1": 99.39, "X": 1.0},
                             "w.taxon": None,
                         }
                     }
@@ -195,12 +194,12 @@ class TestSubmissionOutputs:
         df = workflow_ops.get_submission_outputs("123")
 
         assert df.columns.tolist() == [
-            "entity:sample_id", "n", "ok", "plain", "taxon", "typed",
+            "entity:sample_id", "by_seq", "n", "ok", "plain", "taxon",
         ]
         rows = df.astype(object).where(df.notna(), None).values.tolist()
         assert rows == [
-            ["s1", "5", "true", None, "A", None],
-            ["s2", None, None, '["a", "b"]', None, "[1]"],
+            ["s1", None, "5", "true", None, "A"],
+            ["s2", '{"MH166897.1":99.39,"X":1.0}', None, None, '["a","b"]', None],
             ["s3", None, None, None, None, None],
         ]
         # outputs are not requested for the failed workflow

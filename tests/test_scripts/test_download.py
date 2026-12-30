@@ -3,7 +3,12 @@ import pandas as pd
 import pytest
 from unittest.mock import patch
 from bioforklift.scripts.configure import CLIConfig
-from bioforklift.scripts.download import download, download_args, _collect_gcs_uris
+from bioforklift.scripts.download import (
+    download,
+    download_args,
+    file_download_mngr,
+    _collect_gcs_uris,
+)
 
 ID_COL = "entity:sample_id"
 
@@ -59,6 +64,40 @@ class TestDownloadSubmission:
     def test_collect_files(self, outputs_df):
         outputs_df["all_empty"] = None
         assert _collect_gcs_uris(outputs_df) == {"assembly": {"bucket": ["s1.fa"]}}
+
+
+class TestFileDownload:
+    def test_shared_file_names_are_not_overwritten(self, tmp_path):
+        df = pd.DataFrame(
+            {
+                ID_COL: ["s1", "s2", "s3", "s4"],
+                "shared": ["gs://b/1/qc.tsv", "gs://b/2/qc.tsv", "gs://c/3/qc.tsv", None],
+                "unique": ["gs://b/s1.fa", "gs://b/s2.fa", "gs://b/ref.fa", "gs://b/ref.fa"],
+            },
+            dtype=object,
+        )
+        with patch("bioforklift.scripts.download.storage"), patch(
+            "bioforklift.scripts.download.transfer_manager"
+        ) as manager:
+            manager.download_many.return_value = []
+            file_download_mngr(df, tmp_path)
+
+        paths = [
+            path
+            for call in manager.download_many.call_args_list
+            for _, path in call.args[0]
+        ]
+        assert sorted(paths) == sorted(
+            str(tmp_path / name)
+            for name in (
+                "shared/s1_qc.tsv",
+                "shared/s2_qc.tsv",
+                "shared/s3_qc.tsv",
+                "unique/s1.fa",
+                "unique/s2.fa",
+                "unique/ref.fa",
+            )
+        )
 
 
 class TestDownloadTable:

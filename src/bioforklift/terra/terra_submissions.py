@@ -178,11 +178,8 @@ class TerraSubmissions:
             Dict mapping output names, without the WDL workflow name prefix, to their values
         """
         logger.info(f"Fetching outputs for workflow ID: {workflow_id}")
-        # TODO: Terra was down when this was written, so a successful response from this
-        # endpoint has not been observed. Once Terra is restored, check that:
-        #   1. the response is structured as
-        #      {"workflowId": <ID>, "tasks": {<TASK>: {"outputs": {"<WF>.<OUTPUT>": <VALUE>}}}}
-        #   2. the default read timeout is sufficient for workflows with many outputs
+        # {"workflowId": <ID>, "tasks": {<WF>: {"outputs": {"<WF>.<OUTPUT>": <VALUE>}},
+        #                                <WF>.<TASK>: {"logs": [...]}}}
         response = self.client._http_request(
             "GET",
             f"submissions/{submission_id}/workflows/{workflow_id}/outputs",
@@ -211,11 +208,8 @@ class TerraSubmissions:
         """Format an output value as a string, akin to cells in a downloaded Terra table"""
         if value is None or isinstance(value, str):
             return value
-        # TODO: check how arrays are returned once Terra is restored. Entity attributes wrap
-        # arrays as {"itemsType": <TYPE>, "items": [...]}, so both forms are accepted here
-        if isinstance(value, dict) and "itemsType" in value and "items" in value:
-            value = value["items"]
-        return json.dumps(value)
+        # Terra tables use compact JSON for arrays and maps
+        return json.dumps(value, separators=(",", ":"))
 
     def get_submission_outputs(
         self,

@@ -4,7 +4,7 @@ import fnmatch
 import argparse
 import pandas as pd
 from pathlib import Path
-from collections import defaultdict
+from collections import Counter, defaultdict
 from google.cloud import storage
 from google.cloud.storage import transfer_manager
 from bioforklift.terra import Terra
@@ -237,6 +237,29 @@ def _collect_gcs_uris(df: pd.DataFrame) -> dict:
     return col_bucket_blobs
 
 
+def _local_file_names(df: pd.DataFrame, col: str) -> dict:
+    """Map each GCS URI in a column to a local file name.
+
+    Workflows often give an output the same file name for every sample, so names shared by
+    different URIs are prepended with the sample name to prevent overwriting.
+
+    Returns:
+        {uri: file_name}
+    """
+    # assume the first column is sample column
+    uri_samples = {}
+    for sample, uri in zip(df.iloc[:, 0], df[col]):
+        if isinstance(uri, str) and uri.startswith("gs://"):
+            uri_samples.setdefault(uri, sample)
+    name_counts = Counter(Path(uri).name for uri in uri_samples)
+    return {
+        uri: f"{sample}_{Path(uri).name}"
+        if name_counts[Path(uri).name] > 1
+        else Path(uri).name
+        for uri, sample in uri_samples.items()
+    }
+
+
 def file_download_mngr(
     df: pd.DataFrame,
     output_dir: Path,
@@ -253,6 +276,7 @@ def file_download_mngr(
     for col, bucket_blobs in col_bucket_blobs.items():
         download_dir = output_dir / col
         download_dir.mkdir(parents=True, exist_ok=True)
+        file_names = _local_file_names(df, col)
 
         for bucket_name, blob_names in bucket_blobs.items():
             logger.info(
@@ -262,7 +286,10 @@ def file_download_mngr(
             bucket = storage_client.bucket(bucket_name)
             # pair each blob with a flattened local filename
             blob_file_pairs = [
-                (bucket.blob(blob_name), str(download_dir / Path(blob_name).name))
+                (
+                    bucket.blob(blob_name),
+                    str(download_dir / file_names[f"gs://{bucket_name}/{blob_name}"]),
+                )
                 for blob_name in blob_names
             ]
             results = transfer_manager.download_many(
